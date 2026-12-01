@@ -25,13 +25,15 @@ jobs:
         with:
           workspaces: ". -> target"
 
-      # winit and xkbcommon load these at runtime rather than link to them at build time.
+      # winit and xkbcommon load these at runtime rather than link to them at build time. The
+      # runner has no GPU, and the app draws through Vulkan, so it needs Mesa's software driver
+      # (lavapipe) to get an adapter at all.
       - name: System libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwayland-dev libxkbcommon-dev libx11-xcb-dev libxcb1-dev \
-            libfontconfig1-dev pkg-config xvfb
+            libfontconfig1-dev pkg-config xvfb libvulkan1 mesa-vulkan-drivers
 
       - name: Build the workspace
         run: cargo build --release --workspace
@@ -128,19 +130,24 @@ jobs:
             -ArgumentList "--script", "native/scripts/html.json", "--scene", "empty", "--at", "mark:page", "--snap", "dist/page.png"
           if ($p.ExitCode -ne 0) { throw "the app exited with $($p.ExitCode) rendering a page" }
           if (-not (Test-Path dist/page.png)) { throw "the web page did not render" }
-          # A blank or white-on-white render would still be a PNG file, so check it has ink.
+          # A blank or missing render would still be a PNG file. The imported page is a light
+          # page drawn inside the dark app, and its text and colours collapse to a handful of
+          # shades if it did not render, so count distinct colours and light samples.
           Add-Type -AssemblyName System.Drawing
           $img = [System.Drawing.Bitmap]::FromFile((Resolve-Path dist/page.png))
-          $dark = 0
-          for ($x = 0; $x -lt $img.Width; $x += 7) {
-            for ($y = 0; $y -lt $img.Height; $y += 7) {
+          $colours = New-Object 'System.Collections.Generic.HashSet[string]'
+          $light = 0
+          for ($x = 0; $x -lt $img.Width; $x += 10) {
+            for ($y = 0; $y -lt $img.Height; $y += 10) {
               $c = $img.GetPixel($x, $y)
-              if ($c.R -gt 120 -and $c.G -gt 200 -and $c.B -lt 170) { $dark++ }
+              [void]$colours.Add("$($c.R),$($c.G),$($c.B)")
+              if ($c.R -gt 240 -and $c.G -gt 240 -and $c.B -gt 240) { $light++ }
             }
           }
           $img.Dispose()
-          if ($dark -lt 5) { throw "the page rendered without its text or colours" }
-          Write-Host "page rendered with $dark accent-coloured samples"
+          if ($colours.Count -lt 100) { throw "the page rendered with only $($colours.Count) colours" }
+          if ($light -lt 50) { throw "the page rendered without its light background" }
+          Write-Host "page rendered: $($colours.Count) colours, $light light samples"
 
       - name: Assemble the zip
         shell: pwsh
