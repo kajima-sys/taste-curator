@@ -15,7 +15,10 @@ permissions:
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
+    # Pinned, not `-latest`. The tarball links against the runner's glibc, so a build on a newer
+    # image needs a newer glibc than the downloader may have: built on the 26.04 image the binary
+    # wants GLIBC_2.43 and refuses to start on 24.04, which has 2.39.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
