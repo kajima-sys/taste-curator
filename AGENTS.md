@@ -46,6 +46,17 @@ cargo run --bin demo              # regenerate seed/
   points, undo, metadata, pixel-aspect geometry, real PDF export + reparse, camera round-trip, and
   in `store.rs`: atomic write, backup recovery, and a missing reference that is kept, not dropped).
 
+## Commit messages
+
+- **No AI or tooling attribution.** No `Co-Authored-By` trailers, no "Generated with ..." footers,
+  no emoji tags, no vendor name in the message. The repo owner asked for this: the commit author is
+  the person who made the change and the log should read as theirs. It is not only cosmetic — a
+  `Co-Authored-By` line makes GitHub list that account as a contributor to this repository, which
+  is how `codebuff-team` ended up on the contributor list and had to be force-pushed out.
+- `.gitmessage` is the template: `git config commit.template .gitmessage` once per clone (the copy
+  in this working tree already has it). Imperative subject, blank line, a body that says why the
+  change was made rather than what it does. The existing log is the style guide.
+
 ## Decisions worth remembering
 
 - `rune` is a git dependency pinned to rev `631e8a67cb3c40225efa3f6c4f57b80e7b18f190`.

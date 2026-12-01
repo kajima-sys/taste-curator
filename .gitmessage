@@ -1,0 +1,8 @@
+# Imperative subject line, ~60 chars, no trailing period.
+#
+# Blank line, then why the change was made rather than what it does. Wrap at
+# 80 columns. The existing log is the style guide.
+#
+# Do not add AI or tooling attribution: no Co-Authored-By trailers, no
+# "Generated with ..." footers, no emoji tags. A Co-Authored-By line makes
+# GitHub credit that account as a contributor to this repo.
