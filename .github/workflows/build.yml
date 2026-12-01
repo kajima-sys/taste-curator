@@ -1,11 +1,12 @@
-name: Windows app
+name: Build
 
-# Builds the native Rune app on Windows and attaches a zip to each release (and to manual
-# runs). Everything a Windows 11 machine needs is inside the zip: the exe plus the sample
-# project, so the first launch has something to show.
+# Builds both sides of the repo on real machines: the Rune app + engine on Linux, and the
+# Windows app zip that is attached to each release. Runs on every push to master, on a version
+# tag, and on demand, so a broken build shows up before a release rather than during one.
 
 on:
   push:
+    branches: [master]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -13,6 +14,77 @@ permissions:
   contents: write
 
 jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      # winit and xkbcommon load these at runtime rather than link to them at build time.
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev libxkbcommon-dev libx11-xcb-dev libxcb1-dev \
+            libfontconfig1-dev pkg-config xvfb
+
+      - name: Build the workspace
+        run: cargo build --release --workspace
+
+      - name: Run the tests
+        run: cargo test --release --workspace
+
+      # The engine is the half of the product that produces the deliverable, so exercise it
+      # against the committed sample: manifest out, PDF out.
+      - name: Export the sample PDF
+        run: |
+          mkdir -p dist
+          ./target/release/engine manifest seed/project.json > dist/manifest.json
+          grep -q '"hard_invariants"' dist/manifest.json
+          ./target/release/engine export seed/project.json dist/sample.pdf
+          head -c 5 dist/sample.pdf | grep -q '%PDF-'
+          test "$(stat -c%s dist/sample.pdf)" -gt 50000
+
+      # A virtual display is enough to prove the built exe starts, initialises the GPU and draws
+      # a frame. Pixel readback needs a real device, so the frame itself is only checked on
+      # Windows, where the runner has one.
+      - name: Smoke-test the app
+        run: |
+          RUST_LOG=info xvfb-run -a -s "-screen 0 1280x800x24 +extension GLX +render" \
+            ./target/release/taste-curator-native --snap dist/smoke.png --scene project --size 1180x760 \
+            > smoke.log 2>&1 || true
+          cat smoke.log
+          grep -q "first frame" smoke.log
+
+      - name: Assemble the tarball
+        run: |
+          mkdir -p pkg
+          cp target/release/taste-curator-native pkg/TasteCurator
+          chmod +x pkg/TasteCurator
+          cp README.md pkg/README.md
+          cp -r seed pkg/seed
+          cp -r assets pkg/assets
+          test -x pkg/TasteCurator
+          test -f pkg/assets/fonts/Inter-Regular.ttf
+          tar -C pkg -czf TasteCurator-linux-x86_64.tar.gz .
+          ls -l TasteCurator-linux-x86_64.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TasteCurator-linux
+          path: TasteCurator-linux-x86_64.tar.gz
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${GITHUB_REF_NAME}" TasteCurator-linux-x86_64.tar.gz --clobber
+
   windows:
     runs-on: windows-latest
     steps:
@@ -24,11 +96,11 @@ jobs:
         with:
           workspaces: ". -> target"
 
-      - name: Build the native app
-        run: cargo build --release -p taste-curator-native
+      - name: Build the workspace
+        run: cargo build --release --workspace
 
-      - name: Run the native tests
-        run: cargo test --release -p taste-curator-native
+      - name: Run the tests
+        run: cargo test --release --workspace
 
       - name: Render a smoke-test frame
         shell: pwsh
