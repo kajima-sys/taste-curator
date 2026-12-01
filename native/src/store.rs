@@ -27,7 +27,7 @@ const BACKUP: &str = "project.json.bak";
 const TEMP: &str = "project.json.tmp";
 
 fn dir() -> Option<PathBuf> {
-    rune::dirs::AppDirs::new(APP_ID).map(|d| d.data())
+    rune::dirs::AppDirs::new(APP_ID).map(|d| d.data().to_path_buf())
 }
 
 /// A project read back from disk.

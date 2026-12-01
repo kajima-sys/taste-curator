@@ -468,7 +468,14 @@ mod tests {
         let reading = contrast_reading(&clusters).unwrap();
         assert!(reading.ratio > 10.0, "{reading:?}");
         // The reading names the two colours the ratio is between, and claims nothing beyond it.
-        assert!(reading.background[0] > 0.9 && reading.foreground[0] < 0.1, "{reading:?}");
+        // Which of them is called background is the larger cluster, and this fixture is an even
+        // split, so the pair is asserted without asserting an order the function never promises.
+        let (light, dark) = if reading.background[0] > reading.foreground[0] {
+            (reading.background[0], reading.foreground[0])
+        } else {
+            (reading.foreground[0], reading.background[0])
+        };
+        assert!(light > 0.9 && dark < 0.1, "{reading:?}");
     }
 
     /// The gate for the defect this replaced: `ring_share` used to be `pad × Σcluster.share`, and
