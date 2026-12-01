@@ -35,13 +35,7 @@ pub fn view(s: &App, _cx: &mut Cx<App>) -> El {
                         .w_full()
                         .truncate(),
                 )
-                .child(
-                    col()
-                        .w_full()
-                        .gap(6.0)
-                        .child(theme::section_label("Reads as", p))
-                        .child(polarity_segment(polarity, p)),
-                )
+                .child(polarity_section(s, artifact, n.partner, polarity, p))
                 .child(
                     col()
                         .w_full()
@@ -236,6 +230,72 @@ pub fn view(s: &App, _cx: &mut Cx<App>) -> El {
         )
         .child(theme::divider(p))
         .child(body.grow(1.0).scroll(rune::ScrollSpec { stick_bottom: false }))
+}
+
+/// "Reads as", plus — when the marking is a Contrast — which other marking it is contrasted with.
+/// A Contrast marking with no partner is a third category, not a pair, and the manifest says so
+/// rather than implying a comparison it cannot describe; this is where the partner is named.
+fn polarity_section(
+    s: &App,
+    artifact: u32,
+    partner: Option<u32>,
+    polarity: Polarity,
+    p: Palette,
+) -> El {
+    let mut section = col()
+        .w_full()
+        .gap(6.0)
+        .child(theme::section_label("Reads as", p))
+        .child(polarity_segment(polarity, p));
+    if polarity == Polarity::Contrast {
+        let me = s.selected.unwrap_or(0);
+        let others: Vec<(u32, String)> = s
+            .project
+            .artifact(artifact)
+            .map(|a| {
+                a.annotations
+                    .iter()
+                    .filter(|n| n.id != me)
+                    .map(|n| {
+                        let about = n.labels.first().cloned().unwrap_or_else(|| "no labels".into());
+                        (n.id, about)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut chips = el().key("partner-chips").w_full().gap(5.0).flex_wrap();
+        if others.is_empty() {
+            chips = chips.child(
+                text("No other marking on this reference to pair with yet.")
+                    .font(TextStyle::new(11.0, 400.0))
+                    .color(p.ink_muted)
+                    .w_full(),
+            );
+        }
+        for (id, about) in others {
+            let on = partner == Some(id);
+            chips = chips.child(
+                text(format!("#{id:02} {about}"))
+                    .key(format!("partner-{id}"))
+                    .role("button")
+                    .label(format!("Contrast this marking with marking {id}"))
+                    .focusable(true)
+                    .font(TextStyle::new(11.0, 500.0))
+                    .color(if on { p.ink_primary } else { p.ink_secondary })
+                    .px(8.0)
+                    .py(3.5)
+                    .radius(5.0)
+                    .fill(if on { p.accent_soft } else { p.bg_surface })
+                    .border(1.0, if on { p.accent } else { p.border_hair })
+                    .hover(p.hover)
+                    .on_press(move |s: &mut App| s.set_partner(id)),
+            );
+        }
+        section = section
+            .child(theme::section_label("Contrasted with", p))
+            .child(chips);
+    }
+    section
 }
 
 fn polarity_segment(current: Polarity, p: Palette) -> El {

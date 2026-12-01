@@ -277,13 +277,16 @@ fn kmeans(samples: &[(Oklab, f32)], k: usize) -> Vec<ColorCluster> {
 
 /// The foreground/background pair of a selection: background is the largest cluster, foreground
 /// the largest cluster far enough from it in OKLab to be a distinct thing.
+///
+/// This reports the WCAG ratio *between two measured colours*. It deliberately carries no WCAG
+/// conformance level: "AAA" is a statement about text at a size and weight, and a k-means average
+/// of arbitrary pixels is neither. Claiming it here made the manifest look like a compliance
+/// report for an image that may contain no text at all.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ContrastReading {
     pub background: [f32; 3],
     pub foreground: [f32; 3],
     pub ratio: f32,
-    /// WCAG level for body text at this ratio.
-    pub level: String,
 }
 
 pub fn contrast_reading(clusters: &[ColorCluster]) -> Option<ContrastReading> {
@@ -294,12 +297,10 @@ pub fn contrast_reading(clusters: &[ColorCluster]) -> Option<ContrastReading> {
         .max_by(|a, b| a.share.total_cmp(&b.share))
         .or_else(|| clusters.get(1))?;
     let ratio = contrast_ratio([bg.srgb[0], bg.srgb[1], bg.srgb[2], 1.0], [fg.srgb[0], fg.srgb[1], fg.srgb[2], 1.0]);
-    let level = if ratio >= 7.0 { "AAA" } else if ratio >= 4.5 { "AA" } else if ratio >= 3.0 { "AA-large" } else { "below AA" };
     Some(ContrastReading {
         background: bg.srgb,
         foreground: fg.srgb,
         ratio,
-        level: level.into(),
     })
 }
 
@@ -355,6 +356,12 @@ pub fn simple_ratio(aspect: f32) -> String {
 /// like "this chip sits on a much lighter plate" without the agent guessing from a crop.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SurroundReading {
+    /// Share of the padded window around the selection that is actually ring, `0..1`. A selection
+    /// that fills the artifact has no ring and reads `0.0`.
+    ///
+    /// This used to be `pad × Σcluster.share`, and cluster shares sum to 1 by construction, so it
+    /// was exactly the pad width — a function of the *selection's own size* that no ring pixel
+    /// could change. It is measured from the ring now.
     pub ring_share: f32,
     pub ring_background: [f32; 3],
     pub ring_foreground: [f32; 3],
@@ -393,13 +400,17 @@ pub fn surround_reading(bitmap: &Bitmap, region: &crate::model::NormRect, inside
         background: clusters[0].srgb,
         foreground: clusters[0].srgb,
         ratio: 1.0,
-        level: "below AA".into(),
     });
-    let share = clusters.iter().map(|c| c.share).sum::<f32>() * pad.min(0.5);
+    // The ring as geometry: the window's pixels minus the selection's, counted rather than derived
+    // from the pad. A selection that fills the artifact has no ring, and says 0.
+    let window = (w as u64) * (h as u64);
+    let sel_w = ix1.saturating_sub(ix0).min(w) as u64;
+    let sel_h = iy1.saturating_sub(iy0).min(h) as u64;
+    let ring_share = if window == 0 { 0.0 } else { window.saturating_sub(sel_w * sel_h) as f32 / window as f32 };
     let inner_bg = inside.first().map(|c| [c.srgb[0], c.srgb[1], c.srgb[2], 1.0]);
     let edge_contrast = inner_bg.map(|b| contrast_ratio(b, [reading.background[0], reading.background[1], reading.background[2], 1.0])).unwrap_or(1.0);
     Some(SurroundReading {
-        ring_share: share.clamp(0.0, 1.0),
+        ring_share: ring_share.clamp(0.0, 1.0),
         ring_background: reading.background,
         ring_foreground: reading.foreground,
         ring_contrast: reading.ratio,
@@ -456,7 +467,29 @@ mod tests {
         assert!((clusters[0].share - 0.5).abs() < 0.06, "{clusters:?}");
         let reading = contrast_reading(&clusters).unwrap();
         assert!(reading.ratio > 10.0, "{reading:?}");
-        assert_eq!(reading.level, "AAA");
+        // The reading names the two colours the ratio is between, and claims nothing beyond it.
+        assert!(reading.background[0] > 0.9 && reading.foreground[0] < 0.1, "{reading:?}");
+    }
+
+    /// The gate for the defect this replaced: `ring_share` used to be `pad × Σcluster.share`, and
+    /// the shares sum to 1 by construction, so it was exactly the pad width — a function of the
+    /// selection's own size that no ring pixel could change.
+    #[test]
+    fn ring_share_tracks_the_ring_not_the_selection_size_alone() {
+        let mut plate = solid(200, 200, [20, 20, 24, 255]);
+        for y in 60..140 { for x in 60..140 { let i = ((y * 200 + x) * 4) as usize; plate.rgba[i..i + 4].copy_from_slice(&[240, 240, 235, 255]); } }
+        let small = NormRect::new(0.40, 0.40, 0.60, 0.60);
+        let large = NormRect::new(0.05, 0.05, 0.95, 0.95);
+        let small_read = surround_reading(&plate, &small, &dominant_clusters(&plate, &small, 2)).unwrap();
+        let large_read = surround_reading(&plate, &large, &dominant_clusters(&plate, &large, 2)).unwrap();
+        assert!(
+            small_read.ring_share > large_read.ring_share,
+            "a selection that nearly fills the artifact has far less ring: {small_read:?} vs {large_read:?}"
+        );
+        assert!(
+            large_read.ring_share < 0.25,
+            "and it is not the pad width dressed up as a reading: {large_read:?}"
+        );
     }
 
     #[test]

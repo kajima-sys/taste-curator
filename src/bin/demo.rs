@@ -171,35 +171,43 @@ fn sample_project(dashboard: &Bitmap, poster: &Bitmap, swatches: &Bitmap) -> Pro
     // immediately demonstrates an Empirical Acceptance Envelope while leaving 3 axes open to test.
     p.record_probe(ProbeJudgment {
         artifact: dash,
+        page: None,
         axis: ProbeAxis::Warmth,
         direction: ProbeDirection::Negative,
         strength: DEFAULT_STRENGTH,
         verdict: FlinchVerdict::LostIt,
         note: "feels too clinical when pushed cold".into(),
+        at_ms: 0,
     });
     p.record_probe(ProbeJudgment {
         artifact: dash,
+        page: None,
         axis: ProbeAxis::Warmth,
         direction: ProbeDirection::Positive,
         strength: DEFAULT_STRENGTH,
         verdict: FlinchVerdict::StillHasIt,
         note: String::new(),
+        at_ms: 0,
     });
     p.record_probe(ProbeJudgment {
         artifact: dash,
+        page: None,
         axis: ProbeAxis::Contrast,
         direction: ProbeDirection::Negative,
         strength: DEFAULT_STRENGTH,
         verdict: FlinchVerdict::LostIt,
         note: "loses legibility when flattened".into(),
+        at_ms: 0,
     });
     p.record_probe(ProbeJudgment {
         artifact: dash,
+        page: None,
         axis: ProbeAxis::Chroma,
         direction: ProbeDirection::Negative,
         strength: DEFAULT_STRENGTH,
         verdict: FlinchVerdict::DontCare,
         note: String::new(),
+        at_ms: 0,
     });
     p.add_pair(
         dash,

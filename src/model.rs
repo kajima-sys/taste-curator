@@ -383,9 +383,18 @@ impl FlinchVerdict {
 }
 
 /// One recorded flinch judgment from counterfactual calibration.
+///
+/// A judgment is a *trial*, not a vote. Every press is kept with the strength it was made at, so a
+/// threshold is a bracket over trials rather than whichever answer happened to come last. Two
+/// trials that disagree at the same strength are evidence the axis is unstable for this person on
+/// this reference, and they stay visible instead of the second overwriting the first.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProbeJudgment {
     pub artifact: u32,
+    /// The page the curator was judging on a multi-page reference. `None` is the first page.
+    /// Without it, a probe taken on page 3 was measured against page 1's pixels.
+    #[serde(default)]
+    pub page: Option<u32>,
     pub axis: ProbeAxis,
     pub direction: ProbeDirection,
     /// Perturbation magnitude in `(0.0..=1.0]`.
@@ -393,6 +402,18 @@ pub struct ProbeJudgment {
     pub verdict: FlinchVerdict,
     #[serde(default)]
     pub note: String,
+    /// Unix milliseconds when the trial was recorded, or `0` for a file older than trial history.
+    /// Reading the clock is the caller's job, so the engine and its tests stay deterministic.
+    #[serde(default)]
+    pub at_ms: u64,
+}
+
+/// Wall-clock milliseconds, for stamping a trial.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// A contrastive pair ("This, not that"): an anchor reference paired directly against a foil
@@ -453,12 +474,21 @@ impl Project {
     pub fn artifact(&self, id: u32) -> Option<&Artifact> { self.artifacts.iter().find(|a| a.id == id) }
     pub fn artifact_mut(&mut self, id: u32) -> Option<&mut Artifact> { self.artifacts.iter_mut().find(|a| a.id == id) }
 
-    /// Record or replace a calibration verdict for `(artifact, axis, direction)`.
+    /// Record one calibration trial. Trials accumulate: a second press at the same strength is a
+    /// replicate that can confirm or contradict the first, never an overwrite of it. That is what
+    /// lets "verified" mean something — one press is one observation.
     pub fn record_probe(&mut self, judgment: ProbeJudgment) {
-        self.probes.retain(|p| {
-            !(p.artifact == judgment.artifact && p.axis == judgment.axis && p.direction == judgment.direction)
-        });
         self.probes.push(judgment);
+    }
+
+    /// Every trial recorded for one axis on one artifact, in the order they were pressed.
+    pub fn probe_trials(&self, artifact: u32, axis: ProbeAxis) -> Vec<&ProbeJudgment> {
+        self.probes.iter().filter(|p| p.artifact == artifact && p.axis == axis).collect()
+    }
+
+    /// The artifact and annotation carrying `id`, wherever in the project it sits.
+    pub fn annotation_anywhere(&self, id: u32) -> Option<(u32, &Annotation)> {
+        self.artifacts.iter().find_map(|a| a.annotation(id).map(|n| (a.id, n)))
     }
 
     /// Clear all calibration judgments for one artifact so the curator can re-calibrate it.
@@ -595,6 +625,38 @@ mod tests {
         n.spans.push(Span { text: "let x".into(), start: 0, end: 5, font: String::new() });
         n.spans.push(Span { text: " = 1;".into(), start: 5, end: 10, font: String::new() });
         assert_eq!(n.verbatim(), "let x = 1;");
+    }
+
+    #[test]
+    fn trials_accumulate_instead_of_overwriting_each_other() {
+        let mut p = Project::default();
+        let a = p.add_artifact("a.png".into(), ArtifactSource::Image { path: "a.png".into(), width: 8, height: 8 });
+        for (i, verdict) in [FlinchVerdict::StillHasIt, FlinchVerdict::LostIt].into_iter().enumerate() {
+            p.record_probe(ProbeJudgment {
+                artifact: a,
+                page: None,
+                axis: ProbeAxis::Warmth,
+                direction: ProbeDirection::Negative,
+                strength: 0.65,
+                verdict,
+                note: String::new(),
+                at_ms: i as u64 + 1,
+            });
+        }
+        assert_eq!(p.probes.len(), 2, "a second press at the same strength is a replicate, not a replacement");
+        assert_eq!(p.probe_trials(a, ProbeAxis::Warmth).len(), 2);
+        assert_eq!(p.probe_trials(a, ProbeAxis::Chroma).len(), 0);
+    }
+
+    #[test]
+    fn a_judgment_from_before_trial_history_still_loads() {
+        // The strength/verdict/timestamp triple is new; files written earlier carry neither page
+        // nor timestamp and must keep opening.
+        let json = r#"{"artifact":1,"axis":"warmth","direction":"negative","strength":0.65,"verdict":"lost_it"}"#;
+        let j: ProbeJudgment = serde_json::from_str(json).expect("an old trial parses");
+        assert_eq!(j.page, None);
+        assert_eq!(j.at_ms, 0);
+        assert_eq!(j.verdict, FlinchVerdict::LostIt);
     }
 
     #[test]

@@ -1,8 +1,9 @@
-//! The engine the UI talks to. Reads a project JSON, writes the PDF, and prints the telemetry
-//! manifest on stdout so the page can show exactly what will be embedded.
+//! The engine the UI talks to. Reads a project JSON, writes the PDF, prints the telemetry
+//! manifest on stdout, and holds a candidate rendering against the envelope its judgments imply.
 //!
-//!   taste-engine export <project.json> <out.pdf>
+//!   taste-engine export   <project.json> <out.pdf>
 //!   taste-engine manifest <project.json>
+//!   taste-engine verify   <project.json> <candidate.png|jpg>
 //!
 //! It never mutates the project: paths in the JSON are read, nothing is written back.
 
@@ -12,13 +13,15 @@ use taste_curator::manifest;
 use taste_curator::model::{ArtifactSource, Project};
 use taste_curator::pdf::{self, ExportInput};
 use taste_curator::telemetry::Bitmap;
+use taste_curator::verify::{self, Verdict};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("manifest") => manifest_cmd(args.get(1)),
         Some("export") => export_cmd(args.get(1), args.get(2)),
-        _ => Err("usage: taste-engine manifest <project.json> | export <project.json> <out.pdf>".into()),
+        Some("verify") => check_cmd(args.get(1), args.get(2)),
+        _ => Err("usage: taste-engine manifest <project.json> | export <project.json> <out.pdf> | verify <project.json> <candidate image>".into()),
     };
     if let Err(e) = result {
         eprintln!("{e}");
@@ -72,4 +75,39 @@ fn export_cmd(path: Option<&String>, out: Option<&String>) -> Result<(), String>
     });
     println!("{stats}");
     Ok(())
+}
+
+/// Hold a candidate rendering against the envelope this project's judgments imply.
+///
+/// Exits non-zero on a failure *and* on nothing-to-check, so a build step cannot mistake "there was
+/// nothing to test" for "it passed".
+fn check_cmd(project_path: Option<&String>, candidate: Option<&String>) -> Result<(), String> {
+    let project = read_project(project_path)?;
+    let candidate = candidate.ok_or("missing candidate image path")?;
+    let bitmaps = load_bitmaps(&project);
+    let m = manifest::build(&project, &bitmaps);
+    let bytes = std::fs::read(candidate).map_err(|e| format!("{candidate}: {e}"))?;
+    let rendering =
+        Bitmap::decode(&bytes).map_err(|e| format!("{candidate}: {e}"))?;
+
+    let report = verify::verify(&m, &bitmaps, &rendering);
+    for check in &report.checks {
+        println!(
+            "{} {} — {}",
+            if check.passed { "PASS" } else { "FAIL" },
+            check.label,
+            check.detail
+        );
+    }
+    for why in &report.unenforceable {
+        println!("SKIP {why}");
+    }
+    println!("{}", report.score());
+    match report.verdict() {
+        Verdict::Pass => Ok(()),
+        Verdict::Fail => Err(format!("{} hard invariant(s) broken", report.failed())),
+        Verdict::NothingToCheck => {
+            Err("nothing to check: this project records no hard invariant".into())
+        }
+    }
 }

@@ -8,6 +8,7 @@ pub mod model;
 pub mod pdf;
 pub mod telemetry;
 pub mod tools;
+pub mod verify;
 
 #[cfg(test)]
 mod seed_tests {

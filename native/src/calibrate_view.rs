@@ -276,7 +276,8 @@ pub fn stage_view(s: &App, _cx: &mut Cx<App>) -> El {
                         p,
                         FlinchVerdict::DontCare,
                     )),
-            );
+            )
+            .child(probe_bracket(s, artifact_id, p));
     } else if s.pages.contains_key(&(artifact_id, s.page)) {
         content = content.child(
             col()
@@ -474,6 +475,25 @@ pub fn stage_view(s: &App, _cx: &mut Cx<App>) -> El {
     }
 
     content.scroll(rune::ScrollSpec { stick_bottom: false })
+}
+
+/// The bracket the current direction is climbing, in words. A second press on a flinched axis is
+/// narrowing a boundary, not repeating the first one, and the curator should be able to see that.
+fn probe_bracket(s: &App, artifact: u32, p: Palette) -> El {
+    let Some((axis, direction, _)) = s.active_probe else {
+        return text("").font(type_::MONO_CAPTION);
+    };
+    let t = calibrate::threshold(&s.project, artifact, axis, direction);
+    let line = match (t.held_at, t.broke_at) {
+        (Some(held), Some(broke)) => format!("Boundary: holds at {held:.2}, breaks at {broke:.2}"),
+        (Some(held), None) => format!("Held at {held:.2} — the loudest step is still to test"),
+        (None, Some(broke)) => format!("Broke at {broke:.2} — the gentler step is next"),
+        (None, None) => "First answer on this direction".to_string(),
+    };
+    text(line)
+        .key("probe-bracket")
+        .font(type_::MONO_CAPTION)
+        .color(if t.contested { p.flinch } else { p.ink_muted })
 }
 
 fn verdict_button(
@@ -766,9 +786,10 @@ pub fn envelope_inspector(s: &App, _cx: &mut Cx<App>) -> El {
                 )
                 .child(
                     text(format!(
-                        "{} locked · {} free",
+                        "{} locked · {} free · {} trials",
                         envelope.hard_invariants.len(),
-                        envelope.verified_tolerances.len()
+                        envelope.verified_tolerances.len(),
+                        envelope.thresholds.iter().map(|t| t.trials).sum::<usize>()
                     ))
                     .font(type_::MONO_CAPTION)
                     .color(p.ink_muted),

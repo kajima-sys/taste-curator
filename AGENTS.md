@@ -42,9 +42,9 @@ cargo run --bin demo              # regenerate seed/
   `$CARGO_TARGET_DIR/debug/taste-curator-native --snap out.png --scene project`,
   `--tree out.json`, `--script native/scripts/draw.json --at mark:end`. Scenes: `empty`,
   `project`, `marking`, `drawn`.
-- Native tests: `cargo test -p taste-curator-native` (8 tests: draft commit, tiny-click
-  rejection, freehand points, undo, metadata, pixel-aspect geometry, real PDF export + reparse,
-  camera round-trip).
+- Native tests: `cargo test -p taste-curator-native` (draft commit, tiny-click rejection, freehand
+  points, undo, metadata, pixel-aspect geometry, real PDF export + reparse, camera round-trip, and
+  in `store.rs`: atomic write, backup recovery, and a missing reference that is kept, not dropped).
 
 ## Decisions worth remembering
 
@@ -111,14 +111,51 @@ inconsistent vocabulary that only worked for web UI.
 ## Active Counterfactual Calibration & UI design system
 
 - `src/calibrate.rs` implements six pure-Rust single-axis perturbations (`Warmth`, `Contrast`,
-  `Chroma`, `Lightness`, `Crispness`, `Breathing`), adaptive probing (`DontCare` skips the opposite
-  direction), and `build_envelope`, which compiles `hard_invariants` (targeted anchor telemetry
-  only on flinched axes), `verified_tolerances`, `boundary_counterexamples`, and
-  `contrastive_pairs` into `Manifest` v2 (`src/manifest.rs`) and page 1 of the PDF (`src/pdf/mod.rs`).
+  `Chroma`, `Lightness`, `Crispness`, `Breathing`), adaptive probing, and `build_envelope`, which
+  compiles `thresholds`, `hard_invariants`, `verified_tolerances`, `boundary_counterexamples`, and
+  `contrastive_pairs` into `Manifest` v3 (`src/manifest.rs`) and page 1 of the PDF
+  (`src/pdf/mod.rs`).
+
+### The five rules the instrument is built on
+
+1. **A strength is a unit of the reference, never of the pixel grid.** Warmth/contrast/chroma/
+   lightness are OKLab or ratio changes; breathing is a fraction of the frame; crispness blur is
+   `RELATIVE_BLUR` of the long side. If you add an axis, express it the same way. The gate is
+   `calibrate::the_same_verdict_reproduces_at_two_resolutions`: the same picture at two pixel
+   densities must produce the same envelope. An absolute radius anywhere in `perturb` fails it.
+2. **`preview_bitmap` is display-only.** Judgments run on `judge_bitmap` (native, or a bounded
+   copy that is only sound *because* of rule 1). Perturbing the display copy is what made the
+   crispness axis a measurement of resampling; never reintroduce it.
+3. **A trial is appended, never replaced.** `Project::record_probe` pushes; `threshold()` folds
+   the trials for one (artifact, axis, direction) into a bracket (`held_at` / `broke_at`). One
+   press is one observation: `confirmed` is false unless both sides of a boundary were reached or
+   the ladder was searched to its end. `DontCare` still ends an axis outright.
+4. **One function measures an axis for everyone.** `calibrate::axis_stat` is what the envelope
+   reports *and* what `src/verify.rs` holds a candidate against. Re-measuring an axis with a
+   second formula is how a boundary and its check drift apart.
+5. **The verifier refuses to pass vacuously.** No checks is `Verdict::NothingToCheck`, and an axis
+   whose own perturbation moves its statistic by less than `verify::NOISE_FLOOR` is reported
+   `unenforceable`, never counted as satisfied.
+
+- Manifest fields are measured or absent. `ContrastReading` carries the WCAG *ratio between two
+  measured colours* and deliberately no conformance level; `SurroundReading::ring_share` is the
+  ring's share of the padded window, not the pad width; an image artifact's `size` comes from the
+  decoded pixels, and says "stored, pixels unreadable" when they cannot be read.
 - `native/src/theme.rs` defines the Linear/Raycast-inspired 4-tier Obsidian/Alabaster Rune token
   system (`bg_canvas`, `bg_rail`, `bg_surface`, `bg_elevated`, 1px `border_hair`, Linear indigo
   `#5E6AD2` primary CTA, semantic `keep`/`flinch`/`contrast`, and `kbd` keycap badges) used across
   `main.rs`, `shelf.rs`, `calibrate_view.rs`, `inspector.rs`, and `files.rs`.
+
+## Saving (`native/src/store.rs`)
+
+- A save is temp file → `sync_all` → rename, and the previous good file becomes
+  `project.json.bak`. The load tries `project.json` then the backup, so a crash between the two
+  renames is recoverable. `write_text`/`read` are the testable core; `save`/`load` are the same
+  thing bound to `AppDirs`.
+- `load` records the exact text it read into `last_saved`. Without that the first `poll` rewrites
+  the file whether anything changed or not — which is how a pruned artifact became a deleted one.
+- A reference whose file is not on disk is **kept and reported**, never dropped. Dropping it at
+  load and saving afterwards turns "a drive is not mounted" into "the reference is gone".
 
 ## Data contract
 

@@ -14,6 +14,11 @@ pub struct Reading {
     pub artifact: u32,
     pub artifact_name: String,
     pub polarity: Polarity,
+    /// The marking this one is contrasted with, when the curator named one. A `Contrast` reading
+    /// with no partner is a third category, not a pair, and the manifest says so rather than
+    /// implying a comparison it cannot describe.
+    #[serde(default)]
+    pub partner: Option<u32>,
     /// Short labels the curator typed for this marking, verbatim, in the order they added them.
     #[serde(default)]
     pub labels: Vec<String>,
@@ -113,6 +118,9 @@ pub fn build(project: &Project, bitmaps: &dyn Fn(u32, Option<u32>) -> Option<Bit
             artifact: artifact_id,
             artifact_name: artifact.name.clone(),
             polarity: annotation.polarity,
+            // Only a partner that exists is named: a dangling id would claim a comparison the
+            // project cannot show.
+            partner: annotation.partner.filter(|id| project.annotation_anywhere(*id).is_some()),
             labels: annotation.labels.clone(),
             shape: annotation.shape,
             region: [annotation.region.x0, annotation.region.y0, annotation.region.x1, annotation.region.y1],
@@ -158,22 +166,31 @@ pub fn build(project: &Project, bitmaps: &dyn Fn(u32, Option<u32>) -> Option<Bit
     }
     summary.extend(summarize(&readings, &conflicts));
     let artifacts = project.artifacts.iter().map(|a| {
+        // Where the pixels are on disk, the size is theirs. A remembered size is only used when
+        // they could not be read, and then it says so.
         let (kind, size, pages) = match &a.source {
-            crate::model::ArtifactSource::Image { width, height, .. } => ("image".to_string(), format!("{width}×{height}px"), 1),
+            crate::model::ArtifactSource::Image { width, height, .. } => match bitmaps(a.id, None) {
+                Some(b) => ("image".to_string(), format!("{}×{}px", b.width, b.height), 1),
+                None => ("image".to_string(), format!("{width}×{height}px stored, pixels unreadable"), 1),
+            },
             crate::model::ArtifactSource::Text { language, path } => {
-                let chars = std::fs::read_to_string(path).map(|s| s.chars().count()).unwrap_or(0);
-                (format!("text ({language})"), format!("{chars} chars"), 1)
+                let size = match std::fs::read_to_string(path) {
+                    Ok(s) => format!("{} chars", s.chars().count()),
+                    Err(_) => "source unreadable".to_string(),
+                };
+                (format!("text ({language})"), size, 1)
             }
             crate::model::ArtifactSource::Pdf { pages, .. } => ("pdf".to_string(), format!("{pages} pages"), *pages),
-            crate::model::ArtifactSource::Html { width, height, .. } => {
-                ("html".to_string(), format!("html page {width}×{height}px"), 1)
-            }
+            crate::model::ArtifactSource::Html { width, height, .. } => match bitmaps(a.id, None) {
+                Some(b) => ("html".to_string(), format!("html page {}×{}px", b.width, b.height), 1),
+                None => ("html".to_string(), format!("html page {width}×{height}px stored, unrendered"), 1),
+            },
         };
         ManifestArtifact { id: a.id, name: a.name.clone(), kind, size, pages }
     }).collect();
     Manifest {
         format: "taste-curator/manifest".into(),
-        version: 2,
+        version: 3,
         project: project.name.clone(),
         artifacts,
         envelope,
@@ -236,13 +253,27 @@ pub fn summarize(readings: &[Reading], conflicts: &[Conflict]) -> Vec<String> {
             if group.len() == 1 { "" } else { "s" },
         ));
     }
+    // A Contrast marking only means a comparison when it names the other side. Saying which is
+    // which is the difference between a pair and a third colour on a legend.
+    for reading in readings.iter().filter(|r| r.polarity == Polarity::Contrast) {
+        lines.push(match reading.partner {
+            Some(partner) => format!(
+                "Marking {} is contrasted with marking {} — read them as a pair.",
+                reading.annotation, partner
+            ),
+            None => format!(
+                "Marking {} is marked Contrast but names no partner, so it reads as a third category rather than a pair.",
+                reading.annotation
+            ),
+        });
+    }
     for reading in readings {
         if let Some(contrast) = &reading.contrast {
             if contrast.ratio < 3.0 {
                 lines.push(format!(
-                    "Marking {} ({}): {} contrast, {} — a fact, not a verdict.",
+                    "Marking {} ({}): {} between its two largest colour clusters.",
                     reading.annotation, reading.polarity.label(),
-                    format!("{:.1}:1", contrast.ratio), contrast.level
+                    format!("{:.1}:1", contrast.ratio)
                 ));
             }
         }

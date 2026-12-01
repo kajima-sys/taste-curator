@@ -256,14 +256,26 @@ fn synthesis_page(doc: &mut Document, fonts: &mut Fonts, table: &mut FontTable, 
         y = paragraph(&mut surface, fonts, table, "Empirical acceptance envelope", 10.0, MARGIN, y, CONTENT_W, 500.0, c(INK)) + 3.0;
         for inv in &m.envelope.hard_invariants {
             if y > PAGE_H - MARGIN * 1.8 { break; }
-            let row = format!(
-                "LOCK {} ({}) — broke on: {} · {}",
-                inv.axis.label(),
-                inv.artifact_name,
-                inv.flinch_boundaries.join(", "),
-                inv.measured_anchor
-            );
-            y = mono_line(&mut surface, fonts, table, &row, 8.0, MARGIN, y, CONTENT_W, c(INK)) + 2.0;
+            // The boundary as numbers. "Pushed cooler" is not something an agent can hold a
+            // candidate against; the strength they accepted and the strength they rejected are.
+            for boundary in &inv.boundaries {
+                if y > PAGE_H - MARGIN * 1.8 { break; }
+                let held = match boundary.held_at {
+                    Some(h) => format!("held at {h:.2}"),
+                    None => "no gentler step graded".to_string(),
+                };
+                let row = format!(
+                    "{}LOCK {} ({}) — {}: {held}, breaks at {:.2}",
+                    if boundary.confirmed { "" } else { "UNCONFIRMED " },
+                    inv.axis.label(),
+                    inv.artifact_name,
+                    inv.axis.change_label(boundary.direction),
+                    boundary.broke_at
+                );
+                y = mono_line(&mut surface, fonts, table, &row, 8.0, MARGIN, y, CONTENT_W, c(INK)) + 1.5;
+            }
+            let anchor_row = format!("      anchor: {}", inv.measured_anchor);
+            y = mono_line(&mut surface, fonts, table, &anchor_row, 8.0, MARGIN, y, CONTENT_W, c(MUTED)) + 2.0;
         }
         for tol in &m.envelope.verified_tolerances {
             if y > PAGE_H - MARGIN * 1.8 { break; }
@@ -472,7 +484,14 @@ fn detail_page(
         }
         ry += 4.0;
         if let Some(contrast) = &reading.contrast {
-            let line = format!("contrast {:.2}:1 ({})", contrast.ratio, contrast.level);
+            // The ratio between the two largest colour clusters, named. No conformance level: that
+            // is a statement about text, and these are averages of arbitrary pixels.
+            let line = format!(
+                "contrast {:.2}:1 between #{} and #{}",
+                contrast.ratio,
+                crate::telemetry::hex_of([contrast.background[0], contrast.background[1], contrast.background[2], 1.0]),
+                crate::telemetry::hex_of([contrast.foreground[0], contrast.foreground[1], contrast.foreground[2], 1.0])
+            );
             ry = mono_line(&mut surface, fonts, table, &line, 7.5, rx, ry, col_w, c(MUTED)) + 1.0;
         }
         if let Some(s) = &reading.surround {

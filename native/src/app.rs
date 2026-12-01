@@ -535,16 +535,29 @@ impl App {
                 return;
             }
         }
-        let Some(page) = self.pages.get(&(artifact, self.page)) else {
+        // The perturbation is applied to the reference at its own resolution, and both cards are
+        // drawn from *that*. A strength is scale-invariant (see
+        // `calibrate::the_same_verdict_reproduces_at_two_resolutions`), so judging a very large
+        // reference at a bounded size measures the same thing; what must never happen again is
+        // perturbing the display copy, which put a resample between the curator and every
+        // judgment they made and contaminated the crispness axis in particular.
+        let built = self.pages.get(&(artifact, self.page)).map(|page| {
+            let judged = calibrate::judge_bitmap(&page.bitmap);
+            let moved = calibrate::perturb(&judged, axis, direction, strength);
+            (
+                calibrate::preview_bitmap(&judged, calibrate::PREVIEW_SIDE),
+                calibrate::preview_bitmap(&moved, calibrate::PREVIEW_SIDE),
+            )
+        });
+        let Some((anchor_bm, moved_bm)) = built else {
             self.probe_preview = None;
             return;
         };
-        let base = calibrate::preview_bitmap(&page.bitmap, 440);
-        let perturbed_bm = calibrate::perturb(&base, axis, direction, strength);
+        let (width, height) = (anchor_bm.width, anchor_bm.height);
         let anchor = Pixels::new();
-        anchor.set(base.width, base.height, base.rgba);
+        anchor.set(width, height, anchor_bm.rgba);
         let perturbed = Pixels::new();
-        perturbed.set(perturbed_bm.width, perturbed_bm.height, perturbed_bm.rgba);
+        perturbed.set(moved_bm.width, moved_bm.height, moved_bm.rgba);
         self.probe_preview = Some(ProbePreview {
             artifact,
             axis,
@@ -552,8 +565,8 @@ impl App {
             strength,
             anchor,
             perturbed,
-            width: base.width,
-            height: base.height,
+            width,
+            height,
         });
     }
 
@@ -565,20 +578,25 @@ impl App {
     }
 
     /// Record a flinch judgment for the current probe and advance to the next untested axis.
+    ///
+    /// The trial carries the strength it was made at and the page it was made on; `next_probe`
+    /// decides from the accumulated trials whether a boundary still needs narrowing.
     pub fn judge_probe(&mut self, verdict: FlinchVerdict) {
         let Some(artifact) = self.active else { return };
         let Some((axis, direction, strength)) = self.active_probe else { return };
         self.remember();
         self.project.record_probe(ProbeJudgment {
             artifact,
+            page: self.can_page().then_some(self.page),
             axis,
             direction,
             strength,
             verdict,
             note: String::new(),
+            at_ms: taste_curator::model::now_ms(),
         });
         let change = axis.change_label(direction);
-        self.message = format!("{change}: {}", verdict.label());
+        self.message = format!("{change} at {strength:.2}: {}", verdict.label());
         self.active_probe = calibrate::next_probe(&self.project, artifact);
         self.probe_preview = None;
         self.refresh_probe();
@@ -636,7 +654,7 @@ impl App {
         let mut exact = Vec::new();
         if let Some(contrast) = taste_curator::telemetry::contrast_reading(&clusters) {
             self.readout.push(format!("Separation between the two nearest colours: {:.1}:1", contrast.ratio));
-            exact.push(format!("contrast {:.2}:1 ({})", contrast.ratio, contrast.level));
+            exact.push(format!("contrast {:.2}:1", contrast.ratio));
         }
         exact.push(format!("{}×{} px · {:.0}% of the frame", g.px_w, g.px_h, g.area_share * 100.0));
         for c in clusters.iter().take(4) {
@@ -656,6 +674,29 @@ impl App {
         if let Some(n) = self.project.annotation_mut(artifact, id) {
             n.polarity = polarity;
         }
+    }
+
+    /// Name the marking this one is contrasted against, which is what makes a `Contrast` marking a
+    /// pair instead of a third category on a legend. Passing the current partner again clears it,
+    /// so a wrong pairing costs one press.
+    pub fn set_partner(&mut self, partner: u32) {
+        let Some(id) = self.selected else { return };
+        if partner == id {
+            return;
+        }
+        let Some((artifact, _)) = self.find(id) else { return };
+        let next = match self.find(id).and_then(|(_, n)| n.partner) {
+            Some(current) if current == partner => None,
+            _ => Some(partner),
+        };
+        self.remember();
+        if let Some(n) = self.project.annotation_mut(artifact, id) {
+            n.partner = next;
+        }
+        self.message = match next {
+            Some(p) => format!("Contrasted with marking {p}"),
+            None => "Contrast pair cleared".into(),
+        };
     }
 
     /// Flip one label on the selected marking. A press takes it back off, so a wrong chip costs
